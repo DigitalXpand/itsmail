@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import { getCookie, setCookie } from 'hono/cookie';
 import { draftEmail } from './ai';
 import { endSession, mailboxesOf, requireAdmin, requireUser, startSession, type AppEnv } from './auth';
 import { provider } from './providers';
@@ -58,6 +59,32 @@ app.post('/api/setup', async (c) => {
   return c.json({ ok: true });
 });
 
+const DEVICE_COOKIE = 'itsmail_device';
+
+/** A browser that has signed in to this account before. Needs SIGNING_SECRET; without it nothing counts as known. */
+async function isKnownDevice(c: Context<AppEnv>, email: string): Promise<boolean> {
+  const secret = c.env.SIGNING_SECRET;
+  const value = getCookie(c, DEVICE_COOKIE);
+  if (!secret || !value) return false;
+  const expected = await sign(secret, `device:${email}`);
+  return value.split('.').some((v) => sameString(v, expected));
+}
+
+async function rememberDevice(c: Context<AppEnv>, email: string) {
+  const secret = c.env.SIGNING_SECRET;
+  if (!secret) return;
+  const mine = await sign(secret, `device:${email}`);
+  // One cookie can vouch for a few accounts used in the same browser.
+  const others = (getCookie(c, DEVICE_COOKIE) ?? '').split('.').filter((v) => v && v !== mine).slice(-4);
+  setCookie(c, DEVICE_COOKIE, [...others, mine].join('.'), {
+    httpOnly: true,
+    secure: new URL(c.req.url).protocol === 'https:',
+    sameSite: 'Strict',
+    path: '/api/auth',
+    maxAge: 365 * 86400,
+  });
+}
+
 /** The /64 an IPv6 address belongs to, with "::" and embedded IPv4 expanded first. */
 function ipv6Prefix(addr: string): string {
   let a = addr.toLowerCase().split('%')[0]!;
@@ -91,9 +118,11 @@ app.post('/api/auth/login', async (c) => {
   )
     .bind(`p:${ip}:${email}`, `i:${ip}`, `e:${email}`, `p:${ip}:${email}`, `i:${ip}`, `e:${email}`, since)
     .first<{ pair: number | null; net: number | null; acct: number | null }>();
-  // The account-wide limit only stops networks that have already failed for this
-  // account, so the owner signing in from a fresh network is never locked out.
-  if ((fails?.pair ?? 0) >= 10 || (fails?.net ?? 0) >= 50 || ((fails?.acct ?? 0) >= 100 && (fails?.pair ?? 0) > 0)) return c.json({ error: 'Too many tries. Wait 15 minutes and try again.' }, 429);
+  // The account-wide limit always applies, except to a browser that has signed in to
+  // this account before (a signed "known device" cookie), so a stranger guessing
+  // cannot lock the owner out of their own devices.
+  const known = await isKnownDevice(c, email);
+  if ((fails?.pair ?? 0) >= 10 || (fails?.net ?? 0) >= 50 || ((fails?.acct ?? 0) >= 100 && !known)) return c.json({ error: 'Too many tries. Wait 15 minutes and try again.' }, 429);
 
   const user = await c.env.DB.prepare('SELECT id, pass_hash FROM users WHERE email = ?').bind(email).first<{ id: string; pass_hash: string }>();
   // Hash even when there is no such user, so the answer takes as long either way.
@@ -108,6 +137,7 @@ app.post('/api/auth/login', async (c) => {
     return c.json({ error: 'That email and password do not match.' }, 401);
   }
   const token = await startSession(c, user.id);
+  await rememberDevice(c, email);
   // Apps keep the token themselves; browsers only get the httpOnly cookie.
   return c.json(b.app ? { ok: true, token } : { ok: true });
 });
