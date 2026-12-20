@@ -58,6 +58,20 @@ app.post('/api/setup', async (c) => {
   return c.json({ ok: true });
 });
 
+/** The /64 an IPv6 address belongs to, with "::" and embedded IPv4 expanded first. */
+function ipv6Prefix(addr: string): string {
+  let a = addr.toLowerCase().split('%')[0]!;
+  const mapped = a.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  if (mapped) return mapped[1]!;
+  const v4 = a.match(/(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (v4) a = a.replace(v4[0], `${((+v4[1]! << 8) | +v4[2]!).toString(16)}:${((+v4[3]! << 8) | +v4[4]!).toString(16)}`);
+  const [head = '', tail] = a.split('::');
+  const h = head ? head.split(':') : [];
+  const t = tail !== undefined && tail ? tail.split(':') : [];
+  const groups = tail !== undefined ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t] : h;
+  return groups.slice(0, 4).map((g) => g.padStart(4, '0')).join(':') + '::/64';
+}
+
 const validAddress = (a: string) => isEmail(a) || /^\*@[^\s@]+\.[^\s@]+$/.test(a);
 
 /* ------------------------------------------------------------- sign in -- */
@@ -67,7 +81,7 @@ app.post('/api/auth/login', async (c) => {
   const email = (b.email ?? '').trim().toLowerCase();
   // IPv6 users get a whole /64, so treat that as one network.
   const rawIp = c.req.header('cf-connecting-ip') ?? 'local';
-  const ip = rawIp.includes(':') ? rawIp.split(':').slice(0, 4).join(':') + '::/64' : rawIp;
+  const ip = rawIp.includes(':') ? ipv6Prefix(rawIp) : rawIp;
   const since = Date.now() - 15 * 60_000;
   // Three limits: per email on one network (10), per network (50), and per email from
   // anywhere (100, so guessing spread over many networks still stops, while one
@@ -77,7 +91,9 @@ app.post('/api/auth/login', async (c) => {
   )
     .bind(`p:${ip}:${email}`, `i:${ip}`, `e:${email}`, `p:${ip}:${email}`, `i:${ip}`, `e:${email}`, since)
     .first<{ pair: number | null; net: number | null; acct: number | null }>();
-  if ((fails?.pair ?? 0) >= 10 || (fails?.net ?? 0) >= 50 || (fails?.acct ?? 0) >= 100) return c.json({ error: 'Too many tries. Wait 15 minutes and try again.' }, 429);
+  // The account-wide limit only stops networks that have already failed for this
+  // account, so the owner signing in from a fresh network is never locked out.
+  if ((fails?.pair ?? 0) >= 10 || (fails?.net ?? 0) >= 50 || ((fails?.acct ?? 0) >= 100 && (fails?.pair ?? 0) > 0)) return c.json({ error: 'Too many tries. Wait 15 minutes and try again.' }, 429);
 
   const user = await c.env.DB.prepare('SELECT id, pass_hash FROM users WHERE email = ?').bind(email).first<{ id: string; pass_hash: string }>();
   // Hash even when there is no such user, so the answer takes as long either way.
