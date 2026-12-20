@@ -225,6 +225,26 @@ function TextBody({ text }: { text: string }) {
 }
 
 /**
+ * Strips what could act on its own inside a message: scripts, forms, frames,
+ * refresh and base tags, event handlers and script links. Parsing with
+ * DOMParser runs nothing. The frame's sandbox and CSP are the second line.
+ */
+function clean(html: string): string {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  doc.querySelectorAll('script, noscript, meta, base, link, iframe, frame, frameset, object, embed, applet, form, input, button, textarea, select, svg script').forEach((el) => el.remove());
+  doc.querySelectorAll('*').forEach((el) => {
+    for (const attr of [...el.attributes]) {
+      const name = attr.name.toLowerCase();
+      const value = attr.value.trim().toLowerCase();
+      if (name.startsWith('on') || name === 'srcdoc' || name === 'formaction') el.removeAttribute(attr.name);
+      else if (['href', 'src', 'action', 'xlink:href', 'background'].includes(name) && /^(javascript|vbscript|data:text)/.test(value)) el.removeAttribute(attr.name);
+    }
+  });
+  doc.querySelectorAll('a[href]').forEach((a) => a.setAttribute('rel', 'noopener noreferrer'));
+  return (doc.head.querySelectorAll('style').length ? [...doc.head.querySelectorAll('style')].map((s) => s.outerHTML).join('') : '') + doc.body.innerHTML;
+}
+
+/**
  * HTML mail in a sandboxed frame: no scripts, links open in a new tab, and
  * remote images (which tell the sender you opened it) wait until you ask.
  */
@@ -242,10 +262,11 @@ function HtmlBody({ id }: { id: string }) {
   }, [id]);
 
   const hasRemote = !!html && /<img[^>]+src=["']?https?:/i.test(html);
+  const safe = html ? clean(html) : '';
   const dark = window.matchMedia('(prefers-color-scheme: dark)').matches && document.documentElement.dataset.theme !== 'light';
   const csp = `default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data: ${location.origin}${remote ? ' https: http:' : ''};`;
   const doc = html
-    ? `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank"><style>html,body{margin:0;padding:0;background:transparent;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:15px;line-height:1.5;color:#111;word-wrap:break-word}img{max-width:100%;height:auto}table{max-width:100%}pre{white-space:pre-wrap}blockquote{margin:0 0 0 .6em;padding-left:.8em;border-left:2px solid #ddd;color:#555}</style></head><body>${html}</body></html>`
+    ? `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank"><style>html,body{margin:0;padding:0;background:transparent;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:15px;line-height:1.5;color:#111;word-wrap:break-word}img{max-width:100%;height:auto}table{max-width:100%}pre{white-space:pre-wrap}blockquote{margin:0 0 0 .6em;padding-left:.8em;border-left:2px solid #ddd;color:#555}</style></head><body>${safe}</body></html>`
     : '';
 
   const measure = () => {

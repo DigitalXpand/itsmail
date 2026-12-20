@@ -66,10 +66,13 @@ app.post('/api/auth/login', async (c) => {
   const email = (b.email ?? '').trim().toLowerCase();
   const ip = c.req.header('cf-connecting-ip') ?? 'local';
   const since = Date.now() - 15 * 60_000;
-  const fails = await c.env.DB.prepare('SELECT COUNT(*) AS n FROM login_failures WHERE key IN (?, ?) AND at > ?')
-    .bind(`e:${email}`, `i:${ip}`, since)
-    .first<{ n: number }>();
-  if ((fails?.n ?? 0) >= 10) return c.json({ error: 'Too many tries. Wait 15 minutes and try again.' }, 429);
+  // Limits per email-and-network and per network, so a stranger cannot lock someone out by guessing.
+  const fails = await c.env.DB.prepare(
+    'SELECT SUM(key = ?) AS pair, SUM(key = ?) AS net FROM login_failures WHERE key IN (?, ?) AND at > ?',
+  )
+    .bind(`p:${ip}:${email}`, `i:${ip}`, `p:${ip}:${email}`, `i:${ip}`, since)
+    .first<{ pair: number | null; net: number | null }>();
+  if ((fails?.pair ?? 0) >= 10 || (fails?.net ?? 0) >= 50) return c.json({ error: 'Too many tries. Wait 15 minutes and try again.' }, 429);
 
   const user = await c.env.DB.prepare('SELECT id, pass_hash FROM users WHERE email = ?').bind(email).first<{ id: string; pass_hash: string }>();
   // Hash even when there is no such user, so the answer takes as long either way.
@@ -77,7 +80,7 @@ app.post('/api/auth/login', async (c) => {
   if (!user || !ok) {
     const now = Date.now();
     await c.env.DB.batch([
-      c.env.DB.prepare('INSERT INTO login_failures (key, at) VALUES (?, ?)').bind(`e:${email}`, now),
+      c.env.DB.prepare('INSERT INTO login_failures (key, at) VALUES (?, ?)').bind(`p:${ip}:${email}`, now),
       c.env.DB.prepare('INSERT INTO login_failures (key, at) VALUES (?, ?)').bind(`i:${ip}`, now),
     ]);
     return c.json({ error: 'That email and password do not match.' }, 401);
@@ -350,7 +353,8 @@ async function messageFor(c: Context<AppEnv>, id: string) {
     .first<MessageRow & { raw_key: string | null }>();
 }
 
-const signingSecret = (c: Context<AppEnv>) => c.env.SIGNING_SECRET || c.env.SETUP_TOKEN || 'itsmail-unset-secret';
+/** Signs inline-image links. Without SIGNING_SECRET those links are simply not made. */
+const signingSecret = (c: Context<AppEnv>) => c.env.SIGNING_SECRET ?? '';
 
 /**
  * The HTML body, with inline images (cid:) pointed at short-lived signed links.
@@ -367,7 +371,7 @@ app.get('/api/messages/:id/html', async (c) => {
     await c.env.DB.prepare('SELECT id, content_id FROM attachments WHERE message_id = ? AND content_id IS NOT NULL').bind(m.id).all<{ id: string; content_id: string }>()
   ).results;
   const exp = Date.now() + 6 * 3600_000;
-  for (const a of inline) {
+  for (const a of signingSecret(c) ? inline : []) {
     const url = `/a/${a.id}?e=${exp}&s=${await sign(signingSecret(c), `${a.id}.${exp}`)}`;
     html = html.split(`cid:${a.content_id}`).join(url);
   }
@@ -414,7 +418,7 @@ app.get('/a/:id', async (c) => {
   const id = c.req.param('id')!;
   const exp = Number(c.req.query('e'));
   const sig = c.req.query('s') ?? '';
-  if (!exp || exp < Date.now() || !sameString(sig, await sign(signingSecret(c), `${id}.${exp}`))) return c.text('Link expired.', 403);
+  if (!signingSecret(c) || !exp || exp < Date.now() || !sameString(sig, await sign(signingSecret(c), `${id}.${exp}`))) return c.text('Link expired.', 403);
   const a = await c.env.DB.prepare('SELECT mime, blob_key FROM attachments WHERE id = ?').bind(id).first<{ mime: string; blob_key: string }>();
   const obj = a && (await c.env.BLOBS.get(a.blob_key));
   // Images only, and never SVG, which can carry script.
@@ -438,11 +442,14 @@ interface SendBody {
 }
 
 /** May this user send as that address? Yes for their own addresses, and for anything at a catch-all domain they hold. */
-function mailboxForSender(boxes: string[], from: string): string | null {
+async function mailboxForSender(c: Context<AppEnv>, boxes: string[], from: string): Promise<string | null> {
   const f = from.toLowerCase();
   if (boxes.includes(f)) return f;
   const wild = `*@${f.split('@')[1]}`;
-  return boxes.includes(wild) ? wild : null;
+  if (!boxes.includes(wild)) return null;
+  // A catch-all does not cover an address that has its own row: that one has its own people.
+  const own = await c.env.DB.prepare('SELECT 1 FROM addresses WHERE address = ?').bind(f).first();
+  return own ? null : wild;
 }
 
 function textToHtml(text: string): string {
@@ -457,7 +464,7 @@ app.post('/api/send', async (c) => {
   const b = await c.req.json<SendBody>();
   const boxes = await allowedBoxes(c);
   const from = (b.from ?? '').trim().toLowerCase();
-  const mailbox = isEmail(from) ? mailboxForSender(boxes, from) : null;
+  const mailbox = isEmail(from) ? await mailboxForSender(c, boxes, from) : null;
   if (!mailbox) return c.json({ error: 'You cannot send from that address.' }, 403);
 
   const clean = (list?: string[]) => [...new Set((list ?? []).map((s) => s.trim().toLowerCase()).filter(Boolean))];
