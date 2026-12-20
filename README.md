@@ -11,6 +11,9 @@ pick (Resend to start with). You don't need a mail server to look after.
 - HTML mail opens in a sandboxed frame: no scripts, and remote tracking images stay off until you ask
 - The raw `.eml` is stored before anything else, so even mail ItsMail can't read is never lost
 - Optional `BACKUP_FORWARD` sends a copy of every message to a second inbox as it arrives
+- **AI drafting** with Claude: say what you want ("yes to Tuesday, ask for the brief") or polish your draft, with the conversation as context
+- **Open and click tracking** for mail you send, when you tick it; your stored copy never carries the pixel
+- **Analytics**: mail per day, reply times, open and click rates, busiest addresses and senders
 - A plain REST API with bearer tokens, ready for a mobile app
 - Light and dark mode, keyboard shortcuts (`c`, `/`, `j`, `k`, `e`, `#`, `s`, `u`), and works on a phone
 
@@ -28,6 +31,7 @@ npx wrangler r2 bucket create itsmail
 npx wrangler secret put SETUP_TOKEN    # any long random string; used once
 npx wrangler secret put SIGNING_SECRET # any long random string
 npx wrangler secret put RESEND_API_KEY
+npx wrangler secret put ANTHROPIC_API_KEY # optional: turns on AI drafting
 
 npm run deploy
 ```
@@ -82,7 +86,9 @@ and send `Authorization: Bearer <token>`.
 | `DELETE /threads` | Delete for good (only from Trash or Spam) |
 | `GET /messages/:id/html` · `/raw` | HTML body · the original `.eml` |
 | `GET /attachments/:id` | Download an attachment |
-| `POST /send` | `{from, to, cc, bcc, subject, text, replyTo?, forwardOf?, attachments?}` |
+| `POST /send` | `{from, to, cc, bcc, subject, text, replyTo?, forwardOf?, track?, attachments?}` |
+| `POST /ai/draft` | `{instruction, current, replyTo?, subject?}`, returns `{text}` |
+| `GET /analytics?days=&mailbox=&tz=` | Totals, per day, per address, top senders, tracking, reply times |
 | `/admin/addresses`, `/admin/users` | Manage addresses, people and who sees what |
 
 ## Licence

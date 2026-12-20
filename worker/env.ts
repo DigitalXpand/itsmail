@@ -9,6 +9,10 @@ export interface Env {
   RESEND_API_KEY?: string;
   /** Point the Resend provider somewhere else, e.g. a local stub while testing. */
   RESEND_API_URL?: string;
+  /** Turns on AI drafting. */
+  ANTHROPIC_API_KEY?: string;
+  /** Optional: another Claude model id for drafting. */
+  AI_MODEL?: string;
 }
 
 export interface User {

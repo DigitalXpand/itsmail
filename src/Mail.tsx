@@ -2,6 +2,7 @@ import {
   Archive,
   ArrowClockwise,
   At,
+  ChartBar,
   CaretLeft,
   EnvelopeSimpleOpen,
   GearSix,
@@ -19,6 +20,7 @@ import {
 } from '@phosphor-icons/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type Folder, type Me, type Message, type ThreadSummary } from './api';
+import Analytics from './Analytics';
 import Compose, { type Draft } from './Compose';
 import Reader from './Reader';
 import Settings from './Settings';
@@ -44,6 +46,7 @@ export default function Mail({ me, onSignedOut, reloadMe }: { me: Me; onSignedOu
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [draft, setDraft] = useState<Draft | null>(null);
   const [settings, setSettings] = useState(false);
+  const [stats, setStats] = useState(false);
   const [menu, setMenu] = useState(false);
   const [toast, setToast] = useState<{ text: string; undo?: () => void } | null>(null);
   const [error, setError] = useState('');
@@ -186,6 +189,7 @@ export default function Mail({ me, onSignedOut, reloadMe }: { me: Me; onSignedOu
     setQuery('');
     setOpenId(null);
     setMenu(false);
+    setStats(false);
   };
 
   const signOut = async () => {
@@ -216,14 +220,23 @@ export default function Mail({ me, onSignedOut, reloadMe }: { me: Me; onSignedOu
         </div>
         <nav className="scroll-thin mt-4 flex-1 overflow-y-auto px-2 pb-4" aria-label="Folders">
           {FOLDERS.map((f) => (
-            <NavItem key={f.id} icon={f.icon} label={f.label} active={!search && folder === f.id} count={['inbox', 'spam'].includes(f.id) ? unread[f.id] : undefined} onClick={() => go(f.id)} />
+            <NavItem key={f.id} icon={f.icon} label={f.label} active={!stats && !search && folder === f.id} count={['inbox', 'spam'].includes(f.id) ? unread[f.id] : undefined} onClick={() => go(f.id)} />
           ))}
+          <NavItem
+            icon={ChartBar}
+            label="Analytics"
+            active={stats}
+            onClick={() => {
+              setStats(true);
+              setMenu(false);
+            }}
+          />
           {me.mailboxes.length > 1 && (
             <>
               <p className="mt-6 mb-1.5 px-3 text-[0.72rem] font-semibold uppercase tracking-[0.08em] text-faint">Addresses</p>
-              <NavItem icon={At} label="All addresses" active={mailbox === null} onClick={() => go(folder, null)} />
+              <NavItem icon={At} label="All addresses" active={mailbox === null} onClick={() => (stats ? setMailbox(null) : go(folder, null))} />
               {me.mailboxes.map((b) => (
-                <NavItem key={b.address} icon={At} label={b.address.replace(/^\*@/, 'Everything else @')} active={mailbox === b.address} count={unreadByBox[b.address]} onClick={() => go(folder, b.address)} />
+                <NavItem key={b.address} icon={At} label={b.address.replace(/^\*@/, 'Everything else @')} active={mailbox === b.address} count={unreadByBox[b.address]} onClick={() => (stats ? setMailbox(b.address) : go(folder, b.address))} />
               ))}
             </>
           )}
@@ -243,8 +256,14 @@ export default function Mail({ me, onSignedOut, reloadMe }: { me: Me; onSignedOu
       </aside>
       {menu && <div className="fixed inset-0 z-20 bg-black/30 lg:hidden" onClick={() => setMenu(false)} />}
 
+      {stats && (
+        <section className="flex min-w-0 flex-1 flex-col">
+          <Analytics mailbox={mailbox} onBack={() => setStats(false)} />
+        </section>
+      )}
+
       {/* Conversation list */}
-      <section className={`flex min-w-0 flex-col border-r border-line md:w-[24rem] md:shrink-0 xl:w-[27rem] ${openId ? 'hidden md:flex' : 'flex flex-1 md:flex-none'}`}>
+      <section className={`${stats ? '!hidden' : ''} flex min-w-0 flex-col border-r border-line md:w-[24rem] md:shrink-0 xl:w-[27rem] ${openId ? 'hidden md:flex' : 'flex flex-1 md:flex-none'}`}>
         <header className="flex h-14 shrink-0 items-center gap-2 px-3">
           <button className="btn btn-ghost btn-icon lg:hidden" onClick={() => setMenu(true)} aria-label="Menu">
             <List size="1.15em" />
@@ -309,7 +328,7 @@ export default function Mail({ me, onSignedOut, reloadMe }: { me: Me; onSignedOu
       </section>
 
       {/* Reader */}
-      <section className={`min-w-0 flex-1 flex-col ${openId ? 'flex' : 'hidden md:flex'}`}>
+      <section className={`${stats ? '!hidden' : ''} min-w-0 flex-1 flex-col ${openId ? 'flex' : 'hidden md:flex'}`}>
         {openId ? (
           <Reader
             key={openId}

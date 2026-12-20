@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import { draftEmail } from './ai';
 import { endSession, mailboxesOf, requireAdmin, requireUser, startSession, type AppEnv } from './auth';
 import { provider } from './providers';
 import { purgeMessages, saveMessage } from './store';
@@ -64,15 +65,19 @@ const validAddress = (a: string) => isEmail(a) || /^\*@[^\s@]+\.[^\s@]+$/.test(a
 app.post('/api/auth/login', async (c) => {
   const b = await c.req.json<{ email?: string; password?: string; app?: boolean }>();
   const email = (b.email ?? '').trim().toLowerCase();
-  const ip = c.req.header('cf-connecting-ip') ?? 'local';
+  // IPv6 users get a whole /64, so treat that as one network.
+  const rawIp = c.req.header('cf-connecting-ip') ?? 'local';
+  const ip = rawIp.includes(':') ? rawIp.split(':').slice(0, 4).join(':') + '::/64' : rawIp;
   const since = Date.now() - 15 * 60_000;
-  // Limits per email-and-network and per network, so a stranger cannot lock someone out by guessing.
+  // Three limits: per email on one network (10), per network (50), and per email from
+  // anywhere (100, so guessing spread over many networks still stops, while one
+  // stranger cannot lock the owner out).
   const fails = await c.env.DB.prepare(
-    'SELECT SUM(key = ?) AS pair, SUM(key = ?) AS net FROM login_failures WHERE key IN (?, ?) AND at > ?',
+    'SELECT SUM(key = ?) AS pair, SUM(key = ?) AS net, SUM(key = ?) AS acct FROM login_failures WHERE key IN (?, ?, ?) AND at > ?',
   )
-    .bind(`p:${ip}:${email}`, `i:${ip}`, `p:${ip}:${email}`, `i:${ip}`, since)
-    .first<{ pair: number | null; net: number | null }>();
-  if ((fails?.pair ?? 0) >= 10 || (fails?.net ?? 0) >= 50) return c.json({ error: 'Too many tries. Wait 15 minutes and try again.' }, 429);
+    .bind(`p:${ip}:${email}`, `i:${ip}`, `e:${email}`, `p:${ip}:${email}`, `i:${ip}`, `e:${email}`, since)
+    .first<{ pair: number | null; net: number | null; acct: number | null }>();
+  if ((fails?.pair ?? 0) >= 10 || (fails?.net ?? 0) >= 50 || (fails?.acct ?? 0) >= 100) return c.json({ error: 'Too many tries. Wait 15 minutes and try again.' }, 429);
 
   const user = await c.env.DB.prepare('SELECT id, pass_hash FROM users WHERE email = ?').bind(email).first<{ id: string; pass_hash: string }>();
   // Hash even when there is no such user, so the answer takes as long either way.
@@ -82,6 +87,7 @@ app.post('/api/auth/login', async (c) => {
     await c.env.DB.batch([
       c.env.DB.prepare('INSERT INTO login_failures (key, at) VALUES (?, ?)').bind(`p:${ip}:${email}`, now),
       c.env.DB.prepare('INSERT INTO login_failures (key, at) VALUES (?, ?)').bind(`i:${ip}`, now),
+      c.env.DB.prepare('INSERT INTO login_failures (key, at) VALUES (?, ?)').bind(`e:${email}`, now),
     ]);
     return c.json({ error: 'That email and password do not match.' }, 401);
   }
@@ -123,7 +129,7 @@ app.get('/api/me', async (c) => {
           .all<{ mailbox: string; folder: Folder; unread: number; total: number }>()
       ).results
     : [];
-  return c.json({ user, mailboxes, counts, provider: c.env.MAIL_PROVIDER ?? 'resend' });
+  return c.json({ user, mailboxes, counts, provider: c.env.MAIL_PROVIDER ?? 'resend', ai: !!c.env.ANTHROPIC_API_KEY });
 });
 
 app.patch('/api/me', async (c) => {
@@ -265,6 +271,17 @@ app.get('/api/threads/:id', async (c) => {
       .all<{ id: string; message_id: string; filename: string; mime: string; size: number }>()
   ).results;
   const thread = await c.env.DB.prepare('SELECT subject FROM threads WHERE id = ?').bind(rows[0]!.thread_id).first<{ subject: string }>();
+  const outIds = rows.filter((r) => r.direction === 'out').map((r) => r.id);
+  const tracking = outIds.length
+    ? (
+        await c.env.DB.prepare(
+          `SELECT message_id, SUM(kind = 'open') AS opens, SUM(kind = 'click') AS clicks, MAX(CASE WHEN kind = 'open' THEN at END) AS last_open
+             FROM track_events WHERE message_id IN (${inList(outIds.length)}) GROUP BY message_id`,
+        )
+          .bind(...outIds)
+          .all<{ message_id: string; opens: number; clicks: number; last_open: number | null }>()
+      ).results
+    : [];
   return c.json({
     id: rows[0]!.thread_id,
     subject: thread?.subject ?? rows[0]!.subject,
@@ -284,6 +301,12 @@ app.get('/api/threads/:id', async (c) => {
       unread: !!r.unread,
       starred: !!r.starred,
       sendStatus: r.send_status,
+      tracking: (r as MessageRow & { tracked?: number }).tracked
+        ? (() => {
+            const t = tracking.find((x) => x.message_id === r.id);
+            return { opens: t?.opens ?? 0, clicks: t?.clicks ?? 0, lastOpen: t?.last_open ?? null };
+          })()
+        : null,
       date: r.date,
       attachments: atts.filter((a) => a.message_id === r.id).map(({ message_id: _m, ...a }) => a),
     })),
@@ -438,6 +461,8 @@ interface SendBody {
   /** The message being replied to or forwarded (its ItsMail id). */
   replyTo?: string;
   forwardOf?: string;
+  /** Count opens and link clicks for this message. */
+  track?: boolean;
   attachments?: { filename: string; contentType: string; data: string }[];
 }
 
@@ -510,11 +535,23 @@ app.post('/api/send', async (c) => {
   const subject = (b.subject ?? '').slice(0, 900);
   const text = (b.text ?? '').slice(0, 500_000);
   const html = textToHtml(text);
+  // Tracked mail goes out with its own link ids and a 1-pixel image; your stored copy stays clean.
+  const links: { id: string; url: string }[] = [];
+  let outgoing = html;
+  if (b.track) {
+    const origin = new URL(c.req.url).origin;
+    outgoing = html.replace(/href="([^"]+)"/g, (_m, url: string) => {
+      const link = { id: newId(), url: url.replace(/&amp;/g, '&') };
+      links.push(link);
+      return `href="${origin}/c/${link.id}"`;
+    });
+    outgoing = outgoing.replace('</body>', `<img src="${origin}/t/${id}.gif" width="1" height="1" alt="" style="display:block;width:1px;height:1px;border:0"></body>`);
+  }
   const name = (await mailboxesOf(c.env, user)).find((m) => m.address === from)?.name || user.name;
 
   let providerId: string;
   try {
-    ({ id: providerId } = await provider(c.env).send({ from: { name, address: from }, to, cc, bcc, subject, text, html, headers, attachments: files }));
+    ({ id: providerId } = await provider(c.env).send({ from: { name, address: from }, to, cc, bcc, subject, text, html: outgoing, headers, attachments: files }));
   } catch (err) {
     return c.json({ error: `Not sent: ${(err as Error).message}` }, 502);
   }
@@ -540,7 +577,9 @@ app.post('/api/send', async (c) => {
     unread: false,
     sendStatus: 'sent',
     providerId,
+    tracked: !!b.track,
   });
+  if (links.length) await c.env.DB.batch(links.map((l) => c.env.DB.prepare('INSERT INTO track_links (id, message_id, url) VALUES (?, ?, ?)').bind(l.id, saved.id, l.url)));
   return c.json({ ok: true, id: saved.id, threadId: saved.threadId });
 });
 
@@ -548,6 +587,79 @@ function fromBase64(data: string): Uint8Array {
   const clean = data.replace(/^data:[^,]*,/, '');
   return clean.includes('-') || clean.includes('_') ? fromB64url(clean) : Uint8Array.from(atob(clean), (ch) => ch.charCodeAt(0));
 }
+
+/* ------------------------------------------------------------------- ai -- */
+
+app.post('/api/ai/draft', async (c) => {
+  if (!c.env.ANTHROPIC_API_KEY) return c.json({ error: 'AI drafting is not set up on this server.' }, 404);
+  const b = await c.req.json<{ instruction?: string; current?: string; replyTo?: string; subject?: string }>();
+  let thread: { from: string; date: number; text: string }[] = [];
+  let subject = b.subject ?? '';
+  if (b.replyTo) {
+    const m = await messageFor(c, b.replyTo);
+    if (m) {
+      thread = (await threadRows(c, m.thread_id)).filter((r) => r.date <= m.date).map((r) => ({ from: r.from_name ? `${r.from_name} <${r.from_addr}>` : r.from_addr, date: r.date, text: r.body_text }));
+      subject ||= m.subject;
+    }
+  }
+  try {
+    const text = await draftEmail(c.env, { user: c.get('user'), instruction: (b.instruction ?? '').slice(0, 2000), current: b.current ?? '', thread, subject });
+    return c.json({ text });
+  } catch (err) {
+    console.error('itsmail: AI draft failed', err);
+    return c.json({ error: `AI drafting failed: ${(err as Error).message}` }, 502);
+  }
+});
+
+/* ------------------------------------------------------------ analytics -- */
+
+app.get('/api/analytics', async (c) => {
+  const all = await allowedBoxes(c);
+  const want = c.req.query('mailbox');
+  const boxes = want ? all.filter((b) => b === want.toLowerCase()) : all;
+  const days = Math.min(Math.max(Number(c.req.query('days')) || 30, 1), 365);
+  const tz = Math.max(-840, Math.min(840, Number(c.req.query('tz')) || 0)); // minutes east of UTC
+  const since = Date.now() - days * 86400_000;
+  if (!boxes.length) return c.json({ days, daily: [], totals: {}, addresses: [], senders: [], tracking: {}, response: {} });
+  const scope = `mailbox IN (${inList(boxes.length)})`;
+  const db = c.env.DB;
+
+  const [daily, perBox, senders, tracking, pairs] = await db.batch([
+    db.prepare(`SELECT date(date / 1000 + ? * 60, 'unixepoch') AS day, direction, COUNT(*) AS n FROM messages WHERE ${scope} AND date >= ? AND folder != 'spam' GROUP BY day, direction ORDER BY day`).bind(tz, ...boxes, since),
+    db.prepare(`SELECT mailbox, SUM(direction = 'in') AS received, SUM(direction = 'out') AS sent, SUM(unread AND folder = 'inbox') AS unread FROM messages WHERE ${scope} AND date >= ? GROUP BY mailbox ORDER BY received DESC`).bind(...boxes, since),
+    db.prepare(`SELECT from_addr AS address, MAX(from_name) AS name, COUNT(*) AS n FROM messages WHERE ${scope} AND date >= ? AND direction = 'in' AND folder != 'spam' GROUP BY from_addr ORDER BY n DESC LIMIT 8`).bind(...boxes, since),
+    db.prepare(
+      `SELECT COUNT(*) AS tracked,
+              SUM(EXISTS (SELECT 1 FROM track_events e WHERE e.message_id = m.id AND e.kind = 'open')) AS opened,
+              SUM(EXISTS (SELECT 1 FROM track_events e WHERE e.message_id = m.id AND e.kind = 'click')) AS clicked
+         FROM messages m WHERE ${scope} AND date >= ? AND direction = 'out' AND tracked = 1`,
+    ).bind(...boxes, since),
+    db.prepare(
+      `SELECT i.date AS t_in, (SELECT MIN(o.date) FROM messages o WHERE o.thread_id = i.thread_id AND o.direction = 'out' AND o.date > i.date) AS t_out
+         FROM messages i WHERE i.${scope} AND i.date >= ? AND i.direction = 'in' AND i.folder != 'spam' LIMIT 3000`,
+    ).bind(...boxes, since),
+  ]);
+
+  // How long the team takes to answer: the first reply after each incoming message.
+  const waits = (pairs!.results as { t_in: number; t_out: number | null }[]).filter((p) => p.t_out).map((p) => p.t_out! - p.t_in).sort((a, b) => a - b);
+  const received = (daily!.results as { direction: string; n: number }[]).filter((d) => d.direction === 'in').reduce((n, d) => n + d.n, 0);
+  const sent = (daily!.results as { direction: string; n: number }[]).filter((d) => d.direction === 'out').reduce((n, d) => n + d.n, 0);
+  const t = (tracking!.results[0] ?? {}) as { tracked?: number; opened?: number; clicked?: number };
+
+  return c.json({
+    days,
+    daily: daily!.results,
+    totals: { received, sent },
+    addresses: perBox!.results,
+    senders: senders!.results,
+    tracking: { tracked: t.tracked ?? 0, opened: t.opened ?? 0, clicked: t.clicked ?? 0 },
+    response: {
+      replied: waits.length,
+      of: pairs!.results.length,
+      median: waits.length ? waits[Math.floor(waits.length / 2)] : null,
+    },
+  });
+});
 
 /* ---------------------------------------------------------------- admin -- */
 
@@ -637,6 +749,31 @@ app.delete('/api/admin/users/:id', async (c) => {
   if (id === c.get('user').id) return c.json({ error: 'You cannot remove yourself.' }, 400);
   await c.env.DB.prepare('DELETE FROM users WHERE id = ?').bind(id).run();
   return c.json({ ok: true });
+});
+
+/* -------------------------------------------------------------- tracking -- */
+
+const PIXEL = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'), (ch) => ch.charCodeAt(0));
+
+/** The 1-pixel image in tracked mail: counts an open. Mail apps that load images early (Apple Mail) count too. */
+app.get('/t/:file', async (c) => {
+  const id = c.req.param('file')!.replace(/\.gif$/, '');
+  if (/^[a-z0-9]{10,40}$/.test(id)) {
+    c.executionCtx.waitUntil(
+      c.env.DB.prepare("INSERT INTO track_events (message_id, kind, at) SELECT id, 'open', ? FROM messages WHERE id = ? AND tracked = 1").bind(Date.now(), id).run(),
+    );
+  }
+  return new Response(PIXEL, { headers: { 'content-type': 'image/gif', 'cache-control': 'no-store, private', 'x-robots-tag': 'noindex' } });
+});
+
+/** A tracked link: counts the click, then goes where the message said. Only to stored links, never to a URL from the request. */
+app.get('/c/:id', async (c) => {
+  const link = await c.env.DB.prepare('SELECT message_id, url FROM track_links WHERE id = ?').bind(c.req.param('id')).first<{ message_id: string; url: string }>();
+  if (!link || !/^https?:\/\//i.test(link.url)) return c.text('This link is no longer available.', 404);
+  c.executionCtx.waitUntil(
+    c.env.DB.prepare("INSERT INTO track_events (message_id, kind, link_id, at) VALUES (?, 'click', ?, ?)").bind(link.message_id, c.req.param('id'), Date.now()).run(),
+  );
+  return c.redirect(link.url, 302);
 });
 
 /** Housekeeping, run daily: empty old Trash and Spam, and forget expired sessions. */

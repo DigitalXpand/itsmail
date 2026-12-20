@@ -1,4 +1,4 @@
-import { ArrowsInSimple, ArrowsOutSimple, PaperPlaneTilt, Paperclip, Trash, X } from '@phosphor-icons/react';
+import { ArrowsInSimple, ArrowsOutSimple, CircleNotch, PaperPlaneTilt, Paperclip, Sparkle, Trash, X } from '@phosphor-icons/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, type Me, type Message, type OutgoingAttachment } from './api';
 import { longDate, size, who } from './format';
@@ -6,6 +6,13 @@ import { longDate, size, who } from './format';
 export type Draft = { mode: 'new' } | { mode: 'reply' | 'all' | 'forward'; source: Message };
 
 const DRAFT_KEY = 'itsmail.draft';
+const TRACK_KEY = 'itsmail.track';
+
+/** Where the body you write ends: before the signature, the quoted reply or the forwarded message. */
+function bodyEnd(text: string): number {
+  const marks = ['\n\n-- \n', '\n\n---------- Forwarded message', '\n\nOn '].map((m) => text.indexOf(m)).filter((i) => i >= 0);
+  return marks.length ? Math.min(...marks) : text.length;
+}
 const split = (s: string) => s.split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean);
 const prefix = (p: string, subject: string) => (new RegExp(`^${p}:`, 'i').test(subject.trim()) ? subject : `${p}: ${subject}`);
 
@@ -55,6 +62,9 @@ export default function Compose({ me, draft, defaultFrom, onClose, onSent }: { m
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [big, setBig] = useState(false);
+  const [track, setTrack] = useState(() => localStorage.getItem(TRACK_KEY) !== 'off');
+  const [ask, setAsk] = useState('');
+  const [thinking, setThinking] = useState(false);
   const body = useRef<HTMLTextAreaElement>(null);
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
 
@@ -85,6 +95,26 @@ export default function Compose({ me, draft, defaultFrom, onClose, onSent }: { m
     setFiles((x) => [...x, ...added]);
   };
 
+  const draftWithAi = async () => {
+    setThinking(true);
+    setError('');
+    try {
+      const end = bodyEnd(f.text);
+      const { text } = await api.aiDraft({
+        instruction: ask,
+        current: f.text.slice(0, end),
+        replyTo: draft.mode === 'new' ? undefined : draft.source.id,
+        subject: f.subject,
+      });
+      setF((x) => ({ ...x, text: text + x.text.slice(bodyEnd(x.text)) }));
+      setAsk('');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setThinking(false);
+    }
+  };
+
   const discard = () => {
     if (draft.mode === 'new') localStorage.removeItem(DRAFT_KEY);
     onClose();
@@ -103,6 +133,7 @@ export default function Compose({ me, draft, defaultFrom, onClose, onSent }: { m
         text: f.text,
         replyTo: draft.mode === 'reply' || draft.mode === 'all' ? draft.source.id : undefined,
         forwardOf: draft.mode === 'forward' ? draft.source.id : undefined,
+        track,
         attachments: files.map(({ size: _s, ...a }) => a),
       });
       if (draft.mode === 'new') localStorage.removeItem(DRAFT_KEY);
@@ -183,6 +214,29 @@ export default function Compose({ me, draft, defaultFrom, onClose, onSent }: { m
         </Row>
       </div>
 
+      {me.ai && (
+        <form
+          className="flex items-center gap-2 border-b border-line px-3 py-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void draftWithAi();
+          }}
+        >
+          <Sparkle size="1.05em" weight="fill" className="shrink-0 text-accent" aria-hidden />
+          <input
+            className="h-8 min-w-0 flex-1 bg-transparent text-[0.88rem] outline-none placeholder:text-faint"
+            placeholder={bodyEnd(f.text) > 0 && f.text.slice(0, bodyEnd(f.text)).trim() ? 'Tell AI how to change your draft, or leave blank to polish it' : 'Tell AI what to say, e.g. “yes to Tuesday, ask for the brief”'}
+            value={ask}
+            onChange={(e) => setAsk(e.target.value)}
+            aria-label="Instructions for AI"
+          />
+          <button className="btn btn-line h-8 shrink-0 text-[0.82rem]" disabled={thinking}>
+            {thinking ? <CircleNotch size="1em" className="animate-spin" /> : null}
+            {thinking ? 'Writing…' : 'Write'}
+          </button>
+        </form>
+      )}
+
       <textarea ref={body} className="scroll-thin min-h-0 flex-1 resize-none bg-transparent px-4 py-3 text-[0.95rem] leading-relaxed outline-none" value={f.text} onChange={set('text')} aria-label="Message" />
 
       {files.length > 0 && (
@@ -210,6 +264,18 @@ export default function Compose({ me, draft, defaultFrom, onClose, onSent }: { m
         <label className="btn btn-ghost btn-icon h-10 w-10 cursor-pointer" title="Attach files">
           <Paperclip size="1.15em" />
           <input type="file" multiple className="sr-only" onChange={(e) => void attach(e.target.files)} />
+        </label>
+        <label className="ml-1 flex cursor-pointer items-center gap-1.5 text-[0.82rem] text-mute" title="Count when this message is opened and its links are clicked">
+          <input
+            type="checkbox"
+            className="accent-[var(--ink)]"
+            checked={track}
+            onChange={(e) => {
+              setTrack(e.target.checked);
+              localStorage.setItem(TRACK_KEY, e.target.checked ? 'on' : 'off');
+            }}
+          />
+          Track opens
         </label>
         {total > 20 * 1048576 && <span className="text-[0.8rem] text-bad">Attachments are over 20 MB</span>}
         <button className="btn btn-ghost btn-icon ml-auto h-10 w-10" onClick={discard} title="Discard" aria-label="Discard">

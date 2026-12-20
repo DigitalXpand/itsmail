@@ -9,7 +9,7 @@
   "assets": {
     "directory": "./dist",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/a/*"]
+    "run_worker_first": ["/api/*", "/a/*", "/t/*", "/c/*"]
   },
   "observability": { "enabled": true },
   // Daily housekeeping: empties Trash and Spam after 30 days.
@@ -34,4 +34,5 @@
   //   SETUP_TOKEN     – needed once, to create the first admin account
   //   SIGNING_SECRET  – any long random string; signs links to inline images
   //   RESEND_API_KEY  – when MAIL_PROVIDER is "resend"
+  //   ANTHROPIC_API_KEY – optional; turns on AI drafting with Claude
 }

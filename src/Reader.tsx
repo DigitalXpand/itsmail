@@ -14,7 +14,7 @@ import {
 } from '@phosphor-icons/react';
 import { useEffect, useRef, useState } from 'react';
 import { api, type Folder, type Message, type Thread } from './api';
-import { initials, longDate, size, tone, who } from './format';
+import { initials, longDate, shortDate, size, tone, who } from './format';
 
 export default function Reader({
   id,
@@ -157,6 +157,15 @@ function MessageCard({ m, open, onToggle, onReply }: { m: Message; open: boolean
       </button>
       {open && (
         <div className="px-4 pb-4 sm:pl-16">
+          {m.tracking && (
+            <p className="mb-3 inline-flex items-center gap-2 rounded-[2px] bg-surface px-2.5 py-1 text-[0.8rem] text-mute" title="Opens count when the mail app loads images. Apple Mail loads them for privacy, so an open there may not be a person reading.">
+              <span className={`h-1.5 w-1.5 rounded-full ${m.tracking.opens ? 'bg-emerald-500' : 'bg-faint'}`} />
+              {m.tracking.opens
+                ? `Opened ${m.tracking.opens}× · last ${shortDate(m.tracking.lastOpen!)}`
+                : 'Not opened yet'}
+              {m.tracking.clicks > 0 && ` · ${m.tracking.clicks} link click${m.tracking.clicks > 1 ? 's' : ''}`}
+            </p>
+          )}
           {m.hasHtml ? <HtmlBody id={m.id} /> : <TextBody text={m.text} />}
           {m.attachments.length > 0 && (
             <ul className="mt-4 flex flex-wrap gap-2">

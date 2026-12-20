@@ -36,6 +36,7 @@ export interface NewMessage {
   date: number;
   unread: boolean;
   sendStatus?: 'sent' | 'failed';
+  tracked?: boolean;
   providerId?: string;
 }
 
@@ -97,8 +98,8 @@ export async function saveMessage(env: Env, m: NewMessage): Promise<{ id: string
     env.DB.prepare(
       `INSERT INTO messages (id, thread_id, mailbox, recipient, folder, direction, message_id, in_reply_to, refs,
          from_addr, from_name, reply_to, to_json, cc_json, subject, snippet, body_text, has_html, attachment_count,
-         size, raw_key, unread, starred, send_status, provider_id, date, received_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+         size, raw_key, unread, starred, send_status, provider_id, date, received_at, tracked)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
     ).bind(
       id,
       threadId,
@@ -126,6 +127,7 @@ export async function saveMessage(env: Env, m: NewMessage): Promise<{ id: string
       m.providerId ?? null,
       m.date,
       now,
+      m.tracked ? 1 : 0,
     ),
   );
   for (const a of atts) {
@@ -161,6 +163,8 @@ export async function purgeMessages(env: Env, messageIds: string[]) {
   await env.DB.batch([
     env.DB.prepare(`DELETE FROM attachments WHERE message_id IN (${marks})`).bind(...messageIds),
     env.DB.prepare(`DELETE FROM messages_fts WHERE id IN (${marks})`).bind(...messageIds),
+    env.DB.prepare(`DELETE FROM track_events WHERE message_id IN (${marks})`).bind(...messageIds),
+    env.DB.prepare(`DELETE FROM track_links WHERE message_id IN (${marks})`).bind(...messageIds),
     env.DB.prepare(`DELETE FROM messages WHERE id IN (${marks})`).bind(...messageIds),
     env.DB.prepare('DELETE FROM threads WHERE id NOT IN (SELECT DISTINCT thread_id FROM messages)'),
   ]);
