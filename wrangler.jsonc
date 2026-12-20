@@ -1,0 +1,37 @@
+// ItsMail runs as one Worker: the web app, its API, and the inbox that
+// Cloudflare Email Routing delivers to. See README.md to set yours up.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "itsmail",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/a/*"]
+  },
+  "observability": { "enabled": true },
+  // Daily housekeeping: empties Trash and Spam after 30 days.
+  "triggers": { "crons": ["17 3 * * *"] },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "itsmail",
+      // `npx wrangler d1 create itsmail` prints this id.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [{ "binding": "BLOBS", "bucket_name": "itsmail" }],
+  "vars": {
+    // Who sends your mail: "resend", or "log" to only record it (for trying ItsMail out).
+    "MAIL_PROVIDER": "resend",
+    // Optional: a second address that gets a copy of every message as it arrives.
+    "BACKUP_FORWARD": ""
+  }
+  // Secrets (`npx wrangler secret put NAME`):
+  //   SETUP_TOKEN     – needed once, to create the first admin account
+  //   SIGNING_SECRET  – any long random string; signs links to inline images
+  //   RESEND_API_KEY  – when MAIL_PROVIDER is "resend"
+}

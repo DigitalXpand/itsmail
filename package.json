@@ -1,0 +1,36 @@
+{
+  "name": "itsmail",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Open-source webmail that runs on a single Cloudflare Worker: Email Routing in, any provider out.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "npm run db:migrate:local && (wrangler dev --port 8787 & vite)",
+    "build": "tsc -b && vite build",
+    "start": "npm run build && npm run db:migrate:local && wrangler dev --port 8787",
+    "deploy": "npm run build && wrangler d1 migrations apply itsmail --remote && wrangler deploy",
+    "db:migrate:local": "wrangler d1 migrations apply itsmail --local",
+    "typecheck": "tsc -b",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@phosphor-icons/react": "^2.1.10",
+    "hono": "^5.0.3",
+    "postal-mime": "^4.2.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.176.0"
+  }
+}
