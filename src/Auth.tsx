@@ -4,14 +4,29 @@ import { api } from './api';
 
 function Frame({ title, lead, children }: { title: string; lead: string; children: ReactNode }) {
   return (
-    <main className="grid min-h-full place-items-center px-5 py-16">
-      <div className="w-full max-w-[22rem]">
-        <div className="grid h-10 w-10 place-items-center rounded-[10px] bg-ink text-canvas">
-          <EnvelopeSimple size="1.35em" weight="bold" />
+    <main className="auth grid min-h-full p-3 md:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)]">
+      <div className="auth-photo relative hidden overflow-hidden rounded-[18px] md:flex md:flex-col md:justify-end">
+        <div className="relative z-10 p-10">
+          <p className="max-w-[22rem] text-[1.6rem] leading-snug font-semibold text-white">Your mail, on your own domain.</p>
+          <p className="mt-2 text-[0.9rem] text-white/70">ItsMail · open source, runs on Cloudflare</p>
         </div>
-        <h1 className="mt-7 text-[1.6rem] font-semibold tracking-tight">{title}</h1>
-        <p className="mt-1 text-mute">{lead}</p>
-        {children}
+      </div>
+      <div className="flex flex-col px-6 py-10 sm:px-12">
+        <div className="grid flex-1 place-items-center">
+          <div className="w-full max-w-[24rem]">
+            <div className="grid h-11 w-11 place-items-center rounded-[12px] bg-ink text-canvas">
+              <EnvelopeSimple size="1.4em" weight="bold" />
+            </div>
+            <h1 className="mt-9 text-[2.6rem] leading-[1.05] font-semibold tracking-[-0.03em]">{title}</h1>
+            <p className="mt-3 text-[0.98rem] leading-relaxed text-mute">{lead}</p>
+            {children}
+          </div>
+        </div>
+        <p className="mt-8 text-center text-[0.8rem] text-faint">
+          <a href="https://github.com/DigitalXpand/itsmail" className="hover:text-ink" target="_blank" rel="noreferrer">
+            ItsMail is open source
+          </a>
+        </p>
       </div>
     </main>
   );
@@ -47,7 +62,7 @@ export function Login({ onDone }: { onDone: () => void }) {
   };
 
   return (
-    <Frame title="Sign in" lead="to your ItsMail inbox.">
+    <Frame title="Welcome back" lead="Sign in to read and send mail for your team.">
       <form onSubmit={submit} className="mt-6">
         <Label text="Email">
           <input className="field" type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} autoFocus />
@@ -56,7 +71,7 @@ export function Login({ onDone }: { onDone: () => void }) {
           <input className="field" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
         </Label>
         {error && <p role="alert" className="mt-4 text-[0.9rem] text-bad">{error}</p>}
-        <button type="submit" className="btn btn-solid mt-6 h-11 w-full" disabled={busy}>
+        <button type="submit" className="btn btn-solid mt-7 h-12 w-full text-[0.95rem]" disabled={busy}>
           {busy ? 'Signing in…' : 'Sign in'}
         </button>
       </form>
@@ -103,7 +118,7 @@ export function Setup({ onDone }: { onDone: () => void }) {
           <input className="field" placeholder="hello@example.com, *@example.com" value={f.addresses} onChange={set('addresses')} />
         </Label>
         {error && <p role="alert" className="mt-4 text-[0.9rem] text-bad">{error}</p>}
-        <button type="submit" className="btn btn-solid mt-6 h-11 w-full" disabled={busy}>
+        <button type="submit" className="btn btn-solid mt-7 h-12 w-full text-[0.95rem]" disabled={busy}>
           {busy ? 'Setting up…' : 'Create admin account'}
         </button>
       </form>

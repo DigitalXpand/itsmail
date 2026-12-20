@@ -176,3 +176,47 @@ textarea.field {
   scrollbar-width: thin;
   scrollbar-color: var(--line) transparent;
 }
+
+/* Sign-in and setup: always the dark, photo-led look, whatever the theme. */
+.auth {
+  --canvas: #111113;
+  --surface: #1a1a1d;
+  --raised: #232327;
+  --line: #2a2a2f;
+  --ink: #f4f4f5;
+  --mute: #a1a1aa;
+  --faint: #6e6e77;
+  /* Tailwind's colour names resolve at the root, so point them at these values here. */
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-mute: var(--mute);
+  --color-faint: var(--faint);
+  color-scheme: dark;
+  background: var(--canvas);
+  color: var(--ink);
+}
+.auth .field {
+  height: 3rem;
+  padding: 0 0.95rem;
+  background: var(--surface);
+  border-color: var(--line);
+}
+.auth .field:hover {
+  border-color: #3a3a40;
+}
+.auth .field:focus {
+  border-color: var(--ink);
+}
+.auth-photo {
+  background: #1d3a4f url('/login.webp') center 40% / cover no-repeat;
+  background-image: image-set(url('/login.avif') type('image/avif'), url('/login.webp') type('image/webp'));
+}
+.auth-photo::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to top, rgb(0 0 0 / 0.55), transparent 45%);
+}
